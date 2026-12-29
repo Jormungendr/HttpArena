@@ -1,0 +1,26 @@
+# Holds the Claude token, so that the agent's container does not: whatever a pull request talks the agent
+# into, there is no token to give away. It passes on model requests and nothing else.
+server {
+    listen 8080;
+    access_log off;
+
+    location /v1/messages {
+        proxy_pass https://api.anthropic.com;
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_set_header Host api.anthropic.com;
+        proxy_set_header Authorization "Bearer ${CLAUDE_CODE_OAUTH_TOKEN}";
+        proxy_set_header x-api-key "";
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 15m;
+        client_max_body_size 64m;
+    }
+
+    location / {
+        return 404;
+    }
+}
