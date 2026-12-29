@@ -453,14 +453,25 @@ def verdict_of(review: dict) -> str:
 
 
 def requests_of(review: dict) -> list[tuple[str, dict]]:
-    return [(e["entry"], c) for e in review["entries"] for c in e["classification"] if not c["fits"]]
+    return [(e["entry"], c) for e in review["entries"] for c in e["classification"]]
 
 
 TITLES = {"failed": "❌ Review: needs work", "remarks": "✅ Review: passed, with remarks", "passed": "✅ Review: passed"}
 
 
+def open_checks(review: dict) -> list[str]:
+    """What the agent could not settle and a check it failed, unless a finding or a request already says it."""
+    found = []
+    for e in review["entries"]:
+        named = {c for item in e["findings"] + e["classification"] for c in item["checks"]}
+        found += [f"{code(c['check'])} ({clean(e['entry'], 64)}): {clean(c['evidence'], 250)}" for c in e["checks"]
+                  if c["result"] in ("open", "fail") and c["check"] not in named]
+    return found
+
+
 def finding_line(f: dict) -> str:
-    fix = f" → {clean(f['resolution'], 250)}" if f["resolution"] else ""
+    # what is on main already is for another pull request, so its fix stays in the artifact
+    fix = f" → {clean(f['resolution'], 250)}" if f["resolution"] and not f["follow_up"] else ""
     return f"- {KINDS[f['kind']]} at {code(f['location'])}: {clean(f['problem'], 450)}{fix}{rule_link(f['rule'])}\n"
 
 
@@ -485,10 +496,11 @@ def review_text(review: dict, state: dict, run_url: str) -> str:
     if later:
         count = sum(f["follow_up"] for e in review["entries"] for f in e["findings"])
         out += [f"\n<details><summary>Already on <code>main</code>, does not hold this back ({count})</summary>\n", *later, "\n</details>\n"]
-    if review["not_checked"]:
-        out.append(f"\n<details><summary>Not checked ({len(review['not_checked'])})</summary>\n\n" + "".join(f"- {clean(n, 250)}\n" for n in review["not_checked"]) + "\n</details>\n")
+    unsettled = open_checks(review)
+    if unsettled:
+        out.append(f"\n<details><summary>Checks left open or failed without a finding ({len(unsettled)})</summary>\n\n" + "".join(f"- {line}\n" for line in unsettled) + "\n</details>\n")
     after = "Fix the violations and comment `/review` again." if verdict == "failed" else "Next, benchmark it if you have not yet, then comment `/submit`."
-    foot = (f"\n---\n{after} Automated review of `{state['sha'][:9]}` ([log]({run_url})). It can be wrong: "
+    foot = (f"\n---\n{after} Automated review of `{state['sha'][:9]}` against the [review checks]({DOCS}/review-checks/) ([log]({run_url})). It can be wrong: "
             "if you disagree, say so in a comment. The maintainers have the last word.\n")
     body = "".join(out)
     if len(body) > MAX_COMMENT:

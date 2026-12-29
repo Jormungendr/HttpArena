@@ -21,11 +21,11 @@ def bot(body):
 
 
 def finding(**changes):
-    return {"kind": "violation", "follow_up": False, "rule": "", "location": "a.py:1", "problem": "It caches.", "resolution": "Do not.", **changes}
+    return {"checks": ["no-kept-answers"], "kind": "violation", "follow_up": False, "rule": "", "location": "a.py:1", "problem": "It caches.", "resolution": "Do not.", **changes}
 
 
-def review(*findings, classification=(), entry="alpha"):
-    return {"complete": True, "summary": "S", "not_checked": [], "entries": [{"entry": entry, "classification": list(classification), "findings": list(findings)}]}
+def review(*findings, classification=(), checks=(), entry="alpha"):
+    return {"complete": True, "summary": "S", "entries": [{"entry": entry, "checks": list(checks), "classification": list(classification), "findings": list(findings)}]}
 
 
 class Repository(unittest.TestCase):
@@ -196,7 +196,7 @@ class ReviewCommentTests(unittest.TestCase):
         return p.review_text(answer, self.STATE, "https://run")
 
     def test_the_verdict_follows_the_findings(self):
-        wrong_mode = {"aspect": "mode", "declared": "standard", "assessed": "tuned", "fits": False, "reason": "r"}
+        wrong_mode = {"checks": ["settings-documented"], "aspect": "mode", "declared": "standard", "assessed": "tuned", "reason": "r"}
         for answer, verdict in ((review(), "passed"), (review(finding()), "failed"), (review(finding(follow_up=True)), "remarks"),
                                 (review(finding(kind="bug")), "remarks"), (review(classification=[wrong_mode]), "remarks")):
             self.assertEqual(p.verdict_of(answer), verdict)
@@ -216,14 +216,24 @@ class ReviewCommentTests(unittest.TestCase):
         self.assertIn("`List<T>`", after)
 
     def test_what_asks_for_nothing_is_left_out(self):
-        fits = {"aspect": "tier", "declared": "emerging", "assessed": "emerging", "fits": True, "reason": "Unchanged."}
-        text = self.text(review(finding(kind="note", problem="New."), finding(follow_up=True, problem="Old."), classification=[fits]))
+        fine = {"check": "pinned-images", "result": "pass", "evidence": "Unchanged."}
+        text = self.text(review(finding(kind="note", problem="New."), finding(follow_up=True, problem="Old.", resolution="Later."), checks=[fine]))
+        self.assertNotIn("Later.", text)
         self.assertNotIn("Unchanged.", text)
-        self.assertNotIn("Not checked", text)
+        self.assertNotIn("left open", text)
         shown, folded = text.split("<details>")
         self.assertIn("New.", shown)
         self.assertNotIn("Old.", shown)
         self.assertIn("Old.", folded)
+
+    def test_a_check_left_open_or_failed_without_a_finding_is_shown(self):
+        checks = [{"check": c, "result": r, "evidence": e} for c, r, e in
+                  (("no-kept-answers", "open", "Told."), ("tls-library", "open", "No source."), ("contract", "fail", "No finding."))]
+        text = self.text(review(finding(), checks=checks))
+        self.assertIn("left open or failed without a finding (2)", text)
+        self.assertIn("No source.", text)
+        self.assertIn("No finding.", text)
+        self.assertNotIn("Told.", text)
 
     def test_several_entries_are_told_apart(self):
         answer = review(finding(), entry="alpha")
