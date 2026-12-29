@@ -48,7 +48,7 @@ Put the effort where the risk is. A new entry gets everything above. A version b
 
 # The checks
 
-For each entry, answer every check that `entry_rules` lists, under its id:
+For each entry, answer every check that `entry_rules` lists, under its id. Its heading gives their number: count yours before you write the review.
 
 - `pass`: the code meets it. `evidence` is the file and line, or the name the check asks for.
 - `fail`: the code does not meet it. Each fail is named in the `checks` of one finding, or of one request in `classification`, unless it is only worth a note and the pull request does not touch it.
