@@ -1,0 +1,27 @@
+[package]
+name = "nozdormu-httparena"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bytes = "1.12"
+clap = { version = "4.6", features = ["derive"] }
+mimalloc = "0.1.52"
+nozdormu-edge = { path = "/src/crates/nozdormu-edge" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "abort"
+
+[profile.release.package.dredge-ng]
+opt-level = 0
+
+[profile.release.package.nozdormu-edge-rules]
+opt-level = 0
