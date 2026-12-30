@@ -3,6 +3,7 @@ reuse_port = true
 listeners_per_addr = 0
 gateway_file = "/etc/nozdormu/gateway.toml"
 log_level = "warn"
+h3_congestion = "cubic"
 
 [features]
 waf = "off"

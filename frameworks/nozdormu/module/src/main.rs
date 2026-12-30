@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytes::BytesMut;
 use clap::Parser;
-use json::{DatasetItem, load_dataset, serialize_items_into};
+use json::{DatasetItem, load_dataset};
 use mimalloc::MiMalloc;
 use nozdormu_edge::{
     EdgeConfig, EdgeModule, EdgeRuntime, ModuleCapabilities, ModuleRegistry, ModuleRequest,
@@ -57,41 +57,40 @@ fn parse_i64_bytes(bytes: &[u8]) -> Option<i64> {
 }
 
 #[inline]
-fn write_i64_into(mut val: i64, out: &mut BytesMut) {
+fn write_i64_into(val: i64, out: &mut BytesMut) {
     out.clear();
-    if val == 0 {
-        out.extend_from_slice(b"0");
-        return;
-    }
-    let mut buf = [0u8; 24];
-    let mut i = buf.len();
-    let neg = val < 0;
-    let mut abs = val.unsigned_abs();
-    while abs > 0 {
-        i -= 1;
-        buf[i] = b'0' + (abs % 10) as u8;
-        abs /= 10;
-    }
-    if neg {
-        i -= 1;
-        buf[i] = b'-';
-    }
-    out.extend_from_slice(&buf[i..]);
-    let _ = &mut val;
+    json::write_i64(out, val);
 }
 
+/// Fast single-pass ASCII query parameter integer summer (zero iterator overhead).
 #[inline]
 fn sum_query_ints(query: &[u8]) -> i64 {
     if query.is_empty() {
         return 0;
     }
     let mut sum: i64 = 0;
-    for part in query.split(|&b| b == b'&') {
-        if let Some(eq) = part.iter().position(|&b| b == b'=')
-            && let Some(n) = parse_i64_bytes(&part[eq + 1..])
+    let mut i = 0usize;
+    let len = query.len();
+    while i < len {
+        // Find '=' or '&'
+        let mut eq = None;
+        let mut end = i;
+        while end < len {
+            let b = query[end];
+            if b == b'&' {
+                break;
+            }
+            if b == b'=' && eq.is_none() {
+                eq = Some(end);
+            }
+            end += 1;
+        }
+        if let Some(eq_pos) = eq
+            && let Some(n) = parse_i64_bytes(&query[eq_pos + 1..end])
         {
             sum = sum.wrapping_add(n);
         }
+        i = end + 1;
     }
     sum
 }
@@ -134,9 +133,29 @@ impl EdgeModule for HttpArenaBaseline {
     }
 
     fn handle(&self, req: &ModuleRequest<'_>, resp: &mut ModuleResponse) {
-        if req.path == b"/baseline11"
-            || req.path == b"/baseline2"
-            || req.path.eq_ignore_ascii_case(b"/baseline11")
+        if req.path == b"/baseline11" || req.path == b"/baseline2" {
+            match req.method {
+                b"GET" | b"HEAD" | b"POST" => {
+                    let mut sum = sum_query_ints(req.query);
+                    if req.method == b"POST" && !req.body.is_empty() {
+                        if let Some(n) = parse_i64_bytes(req.body.trim_ascii()) {
+                            sum = sum.wrapping_add(n);
+                        }
+                    }
+                    resp.set_status(200);
+                    resp.set_content_type("text/plain");
+                    write_i64_into(sum, resp.body_mut());
+                }
+                _ => {
+                    resp.set_status(405);
+                    resp.set_content_type("text/plain");
+                    resp.insert_header("allow", "GET, HEAD, POST");
+                    resp.set_body(b"Method Not Allowed");
+                }
+            }
+            return;
+        }
+        if req.path.eq_ignore_ascii_case(b"/baseline11")
             || req.path.eq_ignore_ascii_case(b"/baseline2")
         {
             match req.method {
@@ -252,6 +271,7 @@ impl EdgeModule for HttpArenaHeaders {
 
 struct HttpArenaJson {
     dataset: Vec<DatasetItem>,
+    prefix_max_bytes: Vec<usize>,
 }
 
 impl EdgeModule for HttpArenaJson {
@@ -280,7 +300,11 @@ impl EdgeModule for HttpArenaJson {
         let mult = parse_multiplier(req.query);
         resp.set_status(200);
         resp.set_content_type("application/json");
-        serialize_items_into(&self.dataset[..count], mult, resp.body_mut());
+        let items = &self.dataset[..count];
+        let max_len = self.prefix_max_bytes[count];
+        let written =
+            json::serialize_items_into_slice(items, mult, resp.framed_body_slice_mut(max_len));
+        resp.commit_framed_body(written);
     }
 }
 
@@ -322,21 +346,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let prefix_max_bytes = json::build_prefix_max_bytes(&dataset);
     let mut registry = ModuleRegistry::new();
     registry.register("httparena", HttpArenaBaseline);
     registry.register("httparena_headers", HttpArenaHeaders);
-    registry.register("httparena_json", HttpArenaJson { dataset });
+    registry.register(
+        "httparena_json",
+        HttpArenaJson {
+            dataset,
+            prefix_max_bytes,
+        },
+    );
     let modules = Arc::new(registry);
 
     let workers = cfg.workers.unwrap_or_else(|| {
         std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
     });
     let dedicated_io = cfg.reuse_port && cfg.effective_listeners_per_addr() > 1;
-    let ctrl_threads = if dedicated_io {
-        workers.clamp(1, 2)
-    } else {
-        workers.max(1)
-    };
+    let ctrl_threads = if dedicated_io { 1 } else { workers.max(1) };
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(ctrl_threads)
@@ -395,12 +422,67 @@ mod tests {
             quantity: 3,
             active: true,
             tags: vec!["fast".to_owned()],
-            rating: json::Rating { score: 5, count: 10 },
+            rating: json::Rating {
+                score: 5,
+                count: 10,
+            },
         }];
         let mut buf = BytesMut::new();
-        serialize_items_into(&items, 2, &mut buf);
-        let parsed: serde_json::Value = serde_json::from_slice(&buf).unwrap();
-        assert_eq!(parsed["count"], 1);
-        assert_eq!(parsed["items"][0]["total"], 90);
+        json::serialize_items_into(&items, 2, &mut buf);
+        let text = std::str::from_utf8(&buf).unwrap();
+        assert_eq!(
+            text,
+            r#"{"items":[{"id":1,"name":"Widget","category":"tools","price":15,"quantity":3,"active":true,"tags":["fast"],"rating":{"score":5,"count":10},"total":90}],"count":1}"#
+        );
+    }
+
+    #[test]
+    fn slice_serializer_matches_vec_serializer_byte_for_byte() {
+        let items = vec![
+            DatasetItem {
+                id: i64::MIN,
+                name: "A\"B\\C\nD\t\u{0007}".to_owned(),
+                category: "cat\r\u{0008}\u{000c}".to_owned(),
+                price: -42,
+                quantity: 100,
+                active: false,
+                tags: vec!["x".to_owned(), "y\"z".to_owned(), "plain".to_owned()],
+                rating: json::Rating {
+                    score: 0,
+                    count: i64::MAX,
+                },
+            },
+            DatasetItem {
+                id: 7,
+                name: "Simple".to_owned(),
+                category: "books".to_owned(),
+                price: 9,
+                quantity: 99,
+                active: true,
+                tags: vec![],
+                rating: json::Rating {
+                    score: 5,
+                    count: 1,
+                },
+            },
+        ];
+        for mult in [-3, 0, 1, 8] {
+            let mut expected = BytesMut::new();
+            json::serialize_items_into(&items, mult, &mut expected);
+            let mut buf = vec![0u8; json::max_serialized_bytes(&items)];
+            let written = json::serialize_items_into_slice(&items, mult, &mut buf);
+            assert_eq!(&buf[..written], expected.as_ref());
+
+            let mut mod_resp = ModuleResponse::new();
+            mod_resp.set_status(200);
+            mod_resp.set_content_type("application/json");
+            let w2 = json::serialize_items_into_slice(
+                &items,
+                mult,
+                mod_resp.framed_body_slice_mut(json::max_serialized_bytes(&items)),
+            );
+            mod_resp.commit_framed_body(w2);
+            assert_eq!(mod_resp.body_bytes(), expected.as_ref());
+        }
     }
 }

@@ -230,6 +230,7 @@ reuse_port = true
 listeners_per_addr = 2
 gateway_file = "$DIR/gateway.toml"
 log_level = "warn"
+h3_congestion = "cubic"
 
 [features]
 waf = "off"
@@ -346,6 +347,25 @@ run_h2load "h1-baseline-get" --h1 -t2 -c32 -D2 \
 run_h2load "h1-baseline-post" --h1 -t2 -c32 -D1 \
     -d "$DIR/post20.txt" -H "Content-Type: text/plain" \
     "http://127.0.0.1:$PORT_H1/baseline11?a=13&b=42"
+
+# Chunked POST training burst (exercises in-buffer synchronous chunked decoder).
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import socket
+req = (
+    b"POST /baseline11?a=13&b=42 HTTP/1.1\r\n"
+    b"Host: 127.0.0.1:'"$PORT_H1"'\r\n"
+    b"Transfer-Encoding: chunked\r\n\r\n"
+    b"2\r\n20\r\n0\r\n\r\n"
+)
+s = socket.create_connection(("127.0.0.1", '"$PORT_H1"'), timeout=5)
+for _ in range(2000):
+    s.sendall(req)
+    s.recv(4096)
+s.close()
+'
+    echo "pgo-train: h1-baseline-chunked -> 2000 requests completed"
+fi
 
 run_h2load "h1-static" --h1 -t2 -c16 -D1 -H "Accept-Encoding: br;q=1, gzip;q=0.8" \
     "http://127.0.0.1:$PORT_H1/static/small.css" \
