@@ -22,12 +22,22 @@ pub struct Rating {
 pub struct DatasetItem {
     pub id: i64,
     pub name: String,
+    pub name_clean: bool,
     pub category: String,
+    pub category_clean: bool,
     pub price: i64,
     pub quantity: i64,
     pub active: bool,
     pub tags: Vec<String>,
+    pub tags_clean: Vec<bool>,
     pub rating: Rating,
+}
+
+#[inline]
+pub fn is_json_clean(s: &str) -> bool {
+    !s.as_bytes()
+        .iter()
+        .any(|&b| b < 0x20 || b == b'"' || b == b'\\')
 }
 
 pub fn load_dataset(path: &Path) -> Result<Vec<DatasetItem>, String> {
@@ -114,29 +124,37 @@ pub fn serialize_items_into_slice(items: &[DatasetItem], multiplier: i64, dst: &
     let mut cur = dst;
     put_bytes(&mut cur, br#"{"items":["#);
     for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            put_byte(&mut cur, b',');
-        }
         let total = item
             .price
             .wrapping_mul(item.quantity)
             .wrapping_mul(multiplier);
-        put_bytes(&mut cur, br#"{"id":"#);
+        if idx == 0 {
+            put_bytes(&mut cur, br#"{"id":"#);
+        } else {
+            put_bytes(&mut cur, br#",{"id":"#);
+        }
         put_i64(&mut cur, item.id);
         put_bytes(&mut cur, br#","name":"#);
-        put_json_string_and_lit(&mut cur, &item.name, br#","category":"#);
-        put_json_string_and_lit(&mut cur, &item.category, br#","price":"#);
+        put_json_string_and_lit(&mut cur, &item.name, item.name_clean, br#","category":"#);
+        put_json_string_and_lit(
+            &mut cur,
+            &item.category,
+            item.category_clean,
+            br#","price":"#,
+        );
         put_i64(&mut cur, item.price);
         put_bytes(&mut cur, br#","quantity":"#);
         put_i64(&mut cur, item.quantity);
-        put_bytes(&mut cur, br#","active":"#);
-        put_bytes(&mut cur, if item.active { b"true" } else { b"false" });
-        put_bytes(&mut cur, br#","tags":["#);
-        for (tag_idx, tag) in item.tags.iter().enumerate() {
+        if item.active {
+            put_bytes(&mut cur, br#","active":true,"tags":["#);
+        } else {
+            put_bytes(&mut cur, br#","active":false,"tags":["#);
+        }
+        for (tag_idx, (tag, &clean)) in item.tags.iter().zip(item.tags_clean.iter()).enumerate() {
             if tag_idx > 0 {
                 put_byte(&mut cur, b',');
             }
-            put_json_string(&mut cur, tag);
+            put_json_string(&mut cur, tag, clean);
         }
         put_bytes(&mut cur, br#"],"rating":{"score":"#);
         put_i64(&mut cur, item.rating.score);
@@ -179,6 +197,60 @@ fn put_u64(cur: &mut &mut [u8], mut val: u64) {
         put_bytes(cur, &DEC_DIGITS_LUT[rem..rem + 2]);
         return;
     }
+    if val < 1000 {
+        let hi = (val / 100) as u8;
+        let rem = ((val % 100) as usize) * 2;
+        let slice = std::mem::take(cur);
+        let (head, tail) = slice.split_at_mut(3);
+        head[0] = b'0' + hi;
+        head[1] = DEC_DIGITS_LUT[rem];
+        head[2] = DEC_DIGITS_LUT[rem + 1];
+        *cur = tail;
+        return;
+    }
+    if val < 10_000 {
+        let hi = ((val / 100) as usize) * 2;
+        let lo = ((val % 100) as usize) * 2;
+        let slice = std::mem::take(cur);
+        let (head, tail) = slice.split_at_mut(4);
+        head[0] = DEC_DIGITS_LUT[hi];
+        head[1] = DEC_DIGITS_LUT[hi + 1];
+        head[2] = DEC_DIGITS_LUT[lo];
+        head[3] = DEC_DIGITS_LUT[lo + 1];
+        *cur = tail;
+        return;
+    }
+    if val < 100_000 {
+        let d0 = (val / 10_000) as u8;
+        let rem4 = val % 10_000;
+        let hi = ((rem4 / 100) as usize) * 2;
+        let lo = ((rem4 % 100) as usize) * 2;
+        let slice = std::mem::take(cur);
+        let (head, tail) = slice.split_at_mut(5);
+        head[0] = b'0' + d0;
+        head[1] = DEC_DIGITS_LUT[hi];
+        head[2] = DEC_DIGITS_LUT[hi + 1];
+        head[3] = DEC_DIGITS_LUT[lo];
+        head[4] = DEC_DIGITS_LUT[lo + 1];
+        *cur = tail;
+        return;
+    }
+    if val < 1_000_000 {
+        let d01 = ((val / 10_000) as usize) * 2;
+        let rem4 = val % 10_000;
+        let hi = ((rem4 / 100) as usize) * 2;
+        let lo = ((rem4 % 100) as usize) * 2;
+        let slice = std::mem::take(cur);
+        let (head, tail) = slice.split_at_mut(6);
+        head[0] = DEC_DIGITS_LUT[d01];
+        head[1] = DEC_DIGITS_LUT[d01 + 1];
+        head[2] = DEC_DIGITS_LUT[hi];
+        head[3] = DEC_DIGITS_LUT[hi + 1];
+        head[4] = DEC_DIGITS_LUT[lo];
+        head[5] = DEC_DIGITS_LUT[lo + 1];
+        *cur = tail;
+        return;
+    }
     let mut buf = [0u8; 20];
     let mut p = buf.len();
     while val >= 100 {
@@ -209,9 +281,9 @@ fn put_i64(cur: &mut &mut [u8], val: i64) {
 }
 
 #[inline(always)]
-fn put_json_string_and_lit(cur: &mut &mut [u8], s: &str, lit: &[u8]) {
-    let bytes = s.as_bytes();
-    if !bytes.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\') {
+fn put_json_string_and_lit(cur: &mut &mut [u8], s: &str, clean: bool, lit: &[u8]) {
+    if clean {
+        let bytes = s.as_bytes();
         let blen = bytes.len();
         let total = blen + 2 + lit.len();
         let slice = std::mem::take(cur);
@@ -223,14 +295,14 @@ fn put_json_string_and_lit(cur: &mut &mut [u8], s: &str, lit: &[u8]) {
         *cur = tail;
         return;
     }
-    put_json_string(cur, s);
+    put_json_string(cur, s, false);
     put_bytes(cur, lit);
 }
 
 #[inline(always)]
-fn put_json_string(cur: &mut &mut [u8], s: &str) {
+fn put_json_string(cur: &mut &mut [u8], s: &str, clean: bool) {
     let bytes = s.as_bytes();
-    if !bytes.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\') {
+    if clean {
         let blen = bytes.len();
         let slice = std::mem::take(cur);
         let (head, tail) = slice.split_at_mut(blen + 2);
@@ -571,14 +643,23 @@ impl<'a> Parser<'a> {
             }
         }
 
+        let name = name.ok_or_else(|| self.err("missing 'name' field"))?;
+        let name_clean = is_json_clean(&name);
+        let category = category.ok_or_else(|| self.err("missing 'category' field"))?;
+        let category_clean = is_json_clean(&category);
+        let tags = tags.ok_or_else(|| self.err("missing 'tags' field"))?;
+        let tags_clean = tags.iter().map(|t| is_json_clean(t)).collect();
         Ok(DatasetItem {
             id: id.ok_or_else(|| self.err("missing 'id' field"))?,
-            name: name.ok_or_else(|| self.err("missing 'name' field"))?,
-            category: category.ok_or_else(|| self.err("missing 'category' field"))?,
+            name,
+            name_clean,
+            category,
+            category_clean,
             price: price.ok_or_else(|| self.err("missing 'price' field"))?,
             quantity: quantity.ok_or_else(|| self.err("missing 'quantity' field"))?,
             active: active.ok_or_else(|| self.err("missing 'active' field"))?,
-            tags: tags.ok_or_else(|| self.err("missing 'tags' field"))?,
+            tags,
+            tags_clean,
             rating: rating.ok_or_else(|| self.err("missing 'rating' field"))?,
         })
     }
@@ -986,11 +1067,14 @@ mod tests {
             DatasetItem {
                 id: 1,
                 name: "Alpha \"Pro\"\\1".to_owned(),
+                name_clean: false,
                 category: "line\nbreak\t\x08\x0c\r\x01".to_owned(),
+                category_clean: false,
                 price: 328,
                 quantity: 15,
                 active: true,
                 tags: vec!["sale".to_owned(), "eco".to_owned()],
+                tags_clean: vec![true, true],
                 rating: Rating {
                     score: 48,
                     count: 53,
@@ -999,11 +1083,14 @@ mod tests {
             DatasetItem {
                 id: 2,
                 name: "Plain".to_owned(),
+                name_clean: true,
                 category: "tools".to_owned(),
+                category_clean: true,
                 price: 10,
                 quantity: 3,
                 active: false,
                 tags: vec![],
+                tags_clean: vec![],
                 rating: Rating { score: 5, count: 9 },
             },
         ];

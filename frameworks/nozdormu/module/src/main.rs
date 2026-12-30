@@ -7,14 +7,10 @@ use std::sync::Arc;
 use bytes::BytesMut;
 use clap::Parser;
 use json::{DatasetItem, load_dataset};
-use mimalloc::MiMalloc;
 use nozdormu_edge::{
     EdgeConfig, EdgeModule, EdgeRuntime, ModuleCapabilities, ModuleRegistry, ModuleRequest,
     ModuleResponse,
 };
-
-#[global_allocator]
-static GLOBAL: MiMalloc = MiMalloc;
 
 const DATASET_PATH: &str = "/data/dataset.json";
 const MAX_SPEC_BODY_BYTES: usize = 25 * 1024 * 1024;
@@ -38,12 +34,24 @@ fn parse_i64_bytes(bytes: &[u8]) -> Option<i64> {
     if digits.is_empty() {
         return None;
     }
+    if digits.len() <= 18 {
+        let mut acc: i64 = 0;
+        for &b in digits {
+            let d = b.wrapping_sub(b'0');
+            if d > 9 {
+                return None;
+            }
+            acc = acc * 10 + i64::from(d);
+        }
+        return Some(if neg { -acc } else { acc });
+    }
     let mut acc: u64 = 0;
     for &b in digits {
-        if !b.is_ascii_digit() {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
             return None;
         }
-        acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+        acc = acc.checked_mul(10)?.checked_add(u64::from(d))?;
     }
     if neg {
         if acc == (i64::MAX as u64) + 1 {
@@ -59,44 +67,64 @@ fn parse_i64_bytes(bytes: &[u8]) -> Option<i64> {
 #[inline]
 fn write_i64_into(val: i64, out: &mut BytesMut) {
     out.clear();
+    if (0..10).contains(&val) {
+        out.extend_from_slice(&[b'0' + (val as u8)]);
+        return;
+    }
+    if (10..100).contains(&val) {
+        let v = val as u8;
+        out.extend_from_slice(&[b'0' + (v / 10), b'0' + (v % 10)]);
+        return;
+    }
     json::write_i64(out, val);
 }
 
 /// Fast single-pass ASCII query parameter integer summer (zero iterator overhead).
 #[inline]
 fn sum_query_ints(query: &[u8]) -> i64 {
-    if query.is_empty() {
+    let len = query.len();
+    if len == 0 {
         return 0;
     }
     let mut sum: i64 = 0;
     let mut i = 0usize;
-    let len = query.len();
     while i < len {
-        // Find '=' or '&'
-        let mut eq = None;
-        let mut end = i;
-        while end < len {
-            let b = query[end];
-            if b == b'&' {
-                break;
-            }
-            if b == b'=' && eq.is_none() {
-                eq = Some(end);
-            }
-            end += 1;
+        while i < len && query[i] != b'=' && query[i] != b'&' {
+            i += 1;
         }
-        if let Some(eq_pos) = eq
-            && let Some(n) = parse_i64_bytes(&query[eq_pos + 1..end])
-        {
+        if i >= len {
+            break;
+        }
+        if query[i] == b'&' {
+            i += 1;
+            continue;
+        }
+        let val_start = i + 1;
+        let mut val_end = val_start;
+        while val_end < len && query[val_end] != b'&' {
+            val_end += 1;
+        }
+        if let Some(n) = parse_i64_bytes(&query[val_start..val_end]) {
             sum = sum.wrapping_add(n);
         }
-        i = end + 1;
+        i = val_end + 1;
     }
     sum
 }
 
 #[inline]
 fn parse_multiplier(query: &[u8]) -> i64 {
+    if let Some(rest) = query.strip_prefix(b"m=") {
+        if rest.len() == 1 {
+            let d = rest[0].wrapping_sub(b'0');
+            if d <= 9 {
+                return i64::from(d);
+            }
+        }
+        if !rest.contains(&b'&') {
+            return parse_i64_bytes(rest).unwrap_or(1);
+        }
+    }
     for part in query.split(|&b| b == b'&') {
         if let Some(val) = part.strip_prefix(b"m=") {
             return parse_i64_bytes(val).unwrap_or(1);
@@ -108,16 +136,35 @@ fn parse_multiplier(query: &[u8]) -> i64 {
 #[inline]
 fn parse_json_count(path: &[u8], max_len: usize) -> Option<usize> {
     let rest = path.strip_prefix(b"/json/")?;
-    if rest.is_empty() {
-        return None;
-    }
-    let mut val: usize = 0;
-    for &b in rest {
-        if !b.is_ascii_digit() {
-            return None;
+    let val = match rest {
+        [] => return None,
+        &[d] => {
+            let v = d.wrapping_sub(b'0');
+            if v > 9 {
+                return None;
+            }
+            usize::from(v)
         }
-        val = val.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
-    }
+        &[d1, d2] => {
+            let v1 = d1.wrapping_sub(b'0');
+            let v2 = d2.wrapping_sub(b'0');
+            if v1 > 9 || v2 > 9 {
+                return None;
+            }
+            usize::from(v1) * 10 + usize::from(v2)
+        }
+        _ => {
+            let mut val: usize = 0;
+            for &b in rest {
+                let d = b.wrapping_sub(b'0');
+                if d > 9 {
+                    return None;
+                }
+                val = val.checked_mul(10)?.checked_add(usize::from(d))?;
+            }
+            val
+        }
+    };
     (1..=max_len).contains(&val).then_some(val)
 }
 
@@ -417,11 +464,14 @@ mod tests {
         let items = vec![DatasetItem {
             id: 1,
             name: "Widget".to_owned(),
+            name_clean: true,
             category: "tools".to_owned(),
+            category_clean: true,
             price: 15,
             quantity: 3,
             active: true,
             tags: vec!["fast".to_owned()],
+            tags_clean: vec![true],
             rating: json::Rating {
                 score: 5,
                 count: 10,
@@ -442,11 +492,14 @@ mod tests {
             DatasetItem {
                 id: i64::MIN,
                 name: "A\"B\\C\nD\t\u{0007}".to_owned(),
+                name_clean: false,
                 category: "cat\r\u{0008}\u{000c}".to_owned(),
+                category_clean: false,
                 price: -42,
                 quantity: 100,
                 active: false,
                 tags: vec!["x".to_owned(), "y\"z".to_owned(), "plain".to_owned()],
+                tags_clean: vec![true, false, true],
                 rating: json::Rating {
                     score: 0,
                     count: i64::MAX,
@@ -455,11 +508,14 @@ mod tests {
             DatasetItem {
                 id: 7,
                 name: "Simple".to_owned(),
+                name_clean: true,
                 category: "books".to_owned(),
+                category_clean: true,
                 price: 9,
                 quantity: 99,
                 active: true,
                 tags: vec![],
+                tags_clean: vec![],
                 rating: json::Rating {
                     score: 5,
                     count: 1,
