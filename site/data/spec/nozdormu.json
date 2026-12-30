@@ -27,66 +27,9 @@
     "h3": {
       "tool": "h3spec",
       "version": "v0.1.15",
-      "passed": 71,
+      "passed": 85,
       "total": 85,
-      "failed": [
-        {
-          "id": "QUIC servers MUST send unexpected_message TLS alert if KeyUpdate in 1-RTT is received [TLS 6]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "QUIC servers MUST send missing_extension TLS alert if only the draft quic_transport_parameters extension (0xffa5) is included [TLS 8.2]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_FRAME_ERROR if a SETTINGS frame stops mid-parameter [HTTP/3 7.1]",
-          "got": "predicate failed on expected exception: QUICException / ApplicationProtocolErrorIsReceived (ApplicationProtocolError 265) \"malformed settings frame\""
-        },
-        {
-          "id": "HTTP/3 servers treats a repeated setting identifier as an error whatever its value [HTTP/3 7.2.4]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_FRAME_UNEXPECTED if CANCEL_PUSH is received in a request stream [HTTP/3 7.2.3]",
-          "got": "predicate failed on expected exception: QUICException / ApplicationProtocolErrorIsReceived (ApplicationProtocolError 262) \"frame payload that contains additional bytes after the identified fields o..."
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_ID_ERROR if CANCEL_PUSH names a push ID not allowed [HTTP/3 7.2.3]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_ID_ERROR if MAX_PUSH_ID goes down [HTTP/3 7.2.7]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST NOT buffer an over-long frame on a control stream [HTTP/3 7.1]",
-          "got": "predicate failed on expected exception: QUICException / ApplicationProtocolErrorIsReceived (ApplicationProtocolError 262) \"frame payload that contains additional bytes after the identified fields o..."
-        },
-        {
-          "id": "HTTP/3 servers MUST send QPACK_ENCODER_STREAM_ERROR if a new dynamic table capacity value exceeds the limit [QPACK 4.3.1]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_STREAM_CREATION_ERROR if a client opens a push stream [HTTP/3 6.2.2]",
-          "got": "did not get expected exception"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_CLOSED_CRITICAL_STREAM if an encoder stream is closed [QPACK 4.2]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_CLOSED_CRITICAL_STREAM if a decoder stream is closed [QPACK 4.2]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send H3_CLOSED_CRITICAL_STREAM if an encoder stream ends inside an instruction [QPACK 4.2]",
-          "got": "did not get expected exception: QUICException"
-        },
-        {
-          "id": "HTTP/3 servers MUST send QPACK_DECODER_STREAM_ERROR if Insert Count Increment is 0 [QPACK 4.4.3]",
-          "got": "did not get expected exception: QUICException"
-        }
-      ]
+      "failed": []
     }
   }
 }
