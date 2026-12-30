@@ -16,7 +16,7 @@ tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal"] }
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 4
+codegen-units = 16
 strip = "symbols"
 panic = "abort"
 

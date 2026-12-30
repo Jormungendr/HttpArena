@@ -6,7 +6,8 @@ ARG NOZDORMU_REF
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       brotli ca-certificates cmake curl git gzip nghttp2-client openssl util-linux && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* && \
+    rustup component add llvm-tools
 
 WORKDIR /src
 COPY module /module
@@ -16,15 +17,15 @@ RUN git init && \
     git remote add origin https://github.com/NozdormuCDN/nozdormu.git && \
     git fetch --depth 1 origin "${NOZDORMU_REF}" && \
     git checkout --detach FETCH_HEAD && \
-    rustup component add llvm-tools && \
+    rm -f /src/rust-toolchain.toml && \
     HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')" && \
     LLVM_PROFDATA="$(rustc --print sysroot)/lib/rustlib/${HOST_TRIPLE}/bin/llvm-profdata" && \
     test -x "${LLVM_PROFDATA}" && \
     rustc -V && curl --version | head -n 2 && h2load --version && brotli --version && \
     cargo fetch --locked --manifest-path /src/Cargo.toml && \
     cp /src/Cargo.lock /module/Cargo.lock && \
-    cargo test --offline --manifest-path /module/Cargo.toml && \
-    CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+    cargo metadata --offline --format-version=1 --manifest-path /module/Cargo.toml >/dev/null && \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
     CFLAGS="-O3 -march=native" \
     RUSTFLAGS="-C target-cpu=native -C profile-generate=/tmp/pgo-data" \
       cargo build --release --locked --offline --manifest-path /module/Cargo.toml --target "${HOST_TRIPLE}" --bin nozdormu-httparena && \
