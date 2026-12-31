@@ -231,7 +231,7 @@ listeners_per_addr = 2
 gateway_file = "$DIR/gateway.toml"
 log_level = "warn"
 h3_congestion = "new-reno"
-tcp_notsent_lowat_bytes = 0
+tcp_notsent_lowat_bytes = 32768
 
 [features]
 waf = "off"
