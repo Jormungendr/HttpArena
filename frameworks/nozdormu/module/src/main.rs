@@ -7,10 +7,14 @@ use std::sync::Arc;
 use bytes::BytesMut;
 use clap::Parser;
 use json::{DatasetItem, load_dataset};
+use mimalloc::MiMalloc;
 use nozdormu_edge::{
     EdgeConfig, EdgeModule, EdgeRuntime, ModuleCapabilities, ModuleRegistry, ModuleRequest,
     ModuleResponse,
 };
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
 
 const DATASET_PATH: &str = "/data/dataset.json";
 const MAX_SPEC_BODY_BYTES: usize = 25 * 1024 * 1024;
